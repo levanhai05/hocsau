@@ -1,0 +1,79 @@
+import difflib,html,io,json,re,unicodedata
+from pathlib import Path
+import streamlit as st
+import pandas as pd
+from docx import Document
+from models import load
+st.set_page_config(page_title='VietSpell AI',page_icon='✍️',layout='wide')
+st.markdown('''<style>.stApp{background:#f5f7fb;color:#17233b} [data-testid="stSidebar"]{background:#e7eef9} h1,h2,h3{color:#183b70} .stButton button{border-radius:10px} .stTextArea textarea{font-size:16px}</style>''',unsafe_allow_html=True)
+st.title('✍️ VietSpell AI');st.caption('Phát hiện và sửa chính tả tiếng Việt • Deep Learning')
+@st.cache_resource
+def get_model(name):return load(name)
+with st.sidebar:
+    st.header('Cấu hình');name=st.selectbox('Mô hình',['byt5','transformer']);st.caption('Điểm tin cậy là trung bình nhân xác suất token, chưa hiệu chuẩn.');st.info('Cần checkpoint đã huấn luyện trước khi sử dụng.')
+if 'history' not in st.session_state:st.session_state.history=[]
+if 'result' not in st.session_state:st.session_state.result=None
+if 'source' not in st.session_state:st.session_state.source=''
+if 'file_key' not in st.session_state:st.session_state.file_key=None
+
+def correct(text,model):
+    parts=re.split(r'(\n+|(?<=[.!?])\s+)',text);out=[];scores=[]
+    for part in parts:
+        if not part.strip():out.append(part);continue
+        leading=part[:len(part)-len(part.lstrip())];trailing=part[len(part.rstrip()):];core=part.strip()
+        if len(core.encode())>510:raise ValueError('Một câu vượt 510 byte. Hãy chia thành câu ngắn hơn.')
+        pred,score=model.predict(core);out.append(leading+pred.strip()+trailing);scores.append(score)
+    return ''.join(out),sum(scores)/max(1,len(scores))
+
+def diff(s,t):
+    a=re.findall(r'\S+|\s+',s);b=re.findall(r'\S+|\s+',t);left=[];right=[];changes=[];offset=0
+    for op,i,j,k,l in difflib.SequenceMatcher(None,a,b,autojunk=False).get_opcodes():
+        x=''.join(a[i:j]);y=''.join(b[k:l]);xx=html.escape(x);yy=html.escape(y)
+        if op=='equal':left.append(xx);right.append(yy)
+        else:
+            left.append(f'<mark style="background:#fee2e2;color:#991b1b">{xx}</mark>');right.append(f'<mark style="background:#dcfce7;color:#166534">{yy}</mark>');changes.append({'Vị trí ký tự (từ 1)':offset+1,'Gốc':x,'Đề xuất':y,'Loại':{'replace':'Thay thế','insert':'Thêm','delete':'Xóa'}[op]})
+        offset+=len(x)
+    return ''.join(left),''.join(right),changes
+
+tab,stats,hist=st.tabs(['Kiểm tra văn bản','Thực nghiệm','Lịch sử'])
+with tab:
+    f=st.file_uploader('Tải TXT hoặc DOCX',type=['txt','docx'])
+    if f:
+        import hashlib
+        key=hashlib.sha256(f.getvalue()).hexdigest()
+        if key!=st.session_state.file_key:
+            try:
+                st.session_state.source=f.getvalue().decode('utf-8-sig') if f.name.lower().endswith('.txt') else '\n'.join(p.text for p in Document(io.BytesIO(f.getvalue())).paragraphs);st.session_state.file_key=key
+            except Exception as e:st.error(str(e))
+    source=st.text_area('Văn bản gốc',key='source',height=180)
+    if st.button('Kiểm tra và sửa chính tả',type='primary'):
+        if not source.strip():st.warning('Hãy nhập văn bản.')
+        elif len(source)>10000:st.warning('Tối đa 10.000 ký tự mỗi lượt.')
+        else:
+            try:
+                with st.spinner('Đang dự đoán...'):
+                    s=unicodedata.normalize('NFC',source);t,c=correct(s,get_model(name));a,b,changes=diff(s,t);r=dict(source=s,target=t,confidence=c,model=name,changes=changes);st.session_state.result=r;st.session_state.history.insert(0,r);st.session_state.history=st.session_state.history[:30]
+            except Exception as e:st.error(f'Không thể dự đoán: {e}. Kiểm tra checkpoint và độ dài câu.')
+    r=st.session_state.result
+    if r:
+        a,b,changes=diff(r['source'],r['target']);cols=st.columns(3);cols[0].metric('Vùng thay đổi',len(changes));cols[1].metric('Điểm dự đoán',f"{r['confidence']:.1%}");cols[2].metric('Mô hình',r['model']);x,y=st.columns(2)
+        for col,title,content in [(x,'Văn bản gốc',a),(y,'Văn bản đề xuất',b)]:
+            with col:st.subheader(title);st.markdown(f'<div style="white-space:pre-wrap;background:white;color:#17233b;padding:18px;border-radius:12px;overflow-wrap:anywhere">{content}</div>',unsafe_allow_html=True)
+        st.dataframe(pd.DataFrame(changes),use_container_width=True);st.code(r['target'],language=None);st.caption('Dùng nút sao chép trên khung kết quả. Kiểm tra lại trước khi sử dụng.')
+        st.download_button('Tải TXT',r['target'].encode(),'vietspell.txt');doc=Document();[doc.add_paragraph(p) for p in r['target'].splitlines()];buf=io.BytesIO();doc.save(buf);st.download_button('Tải DOCX',buf.getvalue(),'vietspell.docx')
+with stats:
+    metrics=[]
+    for m in ['transformer','byt5']:
+        p=Path(f'results/{m}_metrics.json');h=Path(f'results/{m}_history.json')
+        if p.exists():metrics.append({'model':m,**json.loads(p.read_text())})
+        if h.exists():st.subheader(m);st.line_chart(pd.DataFrame(json.loads(h.read_text())).set_index('epoch'))
+        e=Path(f'results/{m}_errors.json')
+        if e.exists():
+            with st.expander(f'Phân tích lỗi {m}'):st.dataframe(pd.DataFrame(json.loads(e.read_text(encoding='utf8'))).head(100))
+    if metrics:
+        df=pd.DataFrame(metrics).set_index('model');st.dataframe(df);st.bar_chart(df[['sentence_accuracy','detection_f1','correction_f1','CER','WER']])
+    else:st.info('Chưa có kết quả thực nghiệm. Chạy train.py và evaluate.py.')
+with hist:
+    if st.button('Xóa lịch sử'):st.session_state.history=[];st.session_state.result=None;st.rerun()
+    for i,r in enumerate(st.session_state.history):
+        with st.expander(f"{i+1}. {r['model']} — {r['source'][:70]}"):st.write(r['source']);st.write(r['target'])

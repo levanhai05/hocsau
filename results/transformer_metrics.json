@@ -1,0 +1,12 @@
+{
+  "samples": 1246,
+  "sentence_accuracy": 0.0032102728731942215,
+  "CER": 0.4411255462244261,
+  "WER": 0.7721867634206414,
+  "correction_precision": 0.0028366676619886533,
+  "correction_recall": 0.01743119266055046,
+  "correction_f1": 0.004879301489470981,
+  "detection_precision": 0.015228426395939087,
+  "detection_recall": 0.09357798165137615,
+  "detection_f1": 0.026194144838212634
+}
