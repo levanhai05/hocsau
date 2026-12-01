@@ -29,7 +29,7 @@ class ByT5:
     def predict(self,text):
         x=self.tokenizer(text,return_tensors='pt').to(self.device)
         if x.input_ids.size(1)>768: raise ValueError('Câu quá dài')
-        o=self.model.generate(**x,max_new_tokens=min(768,x.input_ids.size(1)+48),num_beams=1,return_dict_in_generate=True,output_scores=True)
+        o=self.model.generate(**x,max_new_tokens=min(768,x.input_ids.size(1)+48),num_beams=4,return_dict_in_generate=True,output_scores=True)
         ids=o.sequences[0,1:]; scores=torch.stack([s.log_softmax(-1)[0,i] for s,i in zip(o.scores,ids)]) if len(o.scores) else torch.tensor([0.])
         return self.tokenizer.decode(o.sequences[0],skip_special_tokens=True),float(scores.mean().exp())
 def load(name):

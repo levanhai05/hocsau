@@ -4,6 +4,9 @@ import streamlit as st
 import pandas as pd
 from docx import Document
 from models import load
+from PIL import Image, ImageOps
+import numpy as np
+import hashlib
 st.set_page_config(page_title='VietSpell AI',page_icon='✍️',layout='wide')
 st.markdown('''<style>.stApp{background:#f5f7fb;color:#17233b} [data-testid="stSidebar"]{background:#e7eef9} h1,h2,h3{color:#183b70} .stButton button{border-radius:10px} .stTextArea textarea{font-size:16px}</style>''',unsafe_allow_html=True)
 st.title('✍️ VietSpell AI');st.caption('Phát hiện và sửa chính tả tiếng Việt • Deep Learning')
@@ -15,6 +18,17 @@ if 'history' not in st.session_state:st.session_state.history=[]
 if 'result' not in st.session_state:st.session_state.result=None
 if 'source' not in st.session_state:st.session_state.source=''
 if 'file_key' not in st.session_state:st.session_state.file_key=None
+
+@st.cache_resource
+def get_ocr():
+    import easyocr
+    return easyocr.Reader(['vi', 'en'], gpu=False)
+
+def extract_image(image):
+    image = ImageOps.exif_transpose(image).convert('RGB')
+    image.thumbnail((2400, 2400))
+    lines = get_ocr().readtext(np.asarray(image), detail=0, paragraph=False)
+    return unicodedata.normalize('NFC', '\n'.join(lines).strip())
 
 def correct(text,model):
     parts=re.split(r'(\n+|(?<=[.!?])\s+)',text);out=[];scores=[]
@@ -37,19 +51,46 @@ def diff(s,t):
 
 tab,stats,hist=st.tabs(['Kiểm tra văn bản','Thực nghiệm','Lịch sử'])
 with tab:
-    f=st.file_uploader('Tải TXT hoặc DOCX',type=['txt','docx'])
-    if f:
-        import hashlib
-        key=hashlib.sha256(f.getvalue()).hexdigest()
-        if key!=st.session_state.file_key:
+    st.subheader('Nguồn văn bản')
+    mode=st.radio('Chọn cách nhập', ['Nhập thủ công', 'Tải tài liệu', 'Tải hình ảnh'], horizontal=True)
+    if mode=='Tải tài liệu':
+        f=st.file_uploader('Tải TXT hoặc DOCX',type=['txt','docx'],key='doc_upload')
+        if f:
+            key=hashlib.sha256(f.getvalue()).hexdigest()
+            if key!=st.session_state.file_key:
+                try:
+                    st.session_state.source=f.getvalue().decode('utf-8-sig') if f.name.lower().endswith('.txt') else '\n'.join(p.text for p in Document(io.BytesIO(f.getvalue())).paragraphs)
+                    st.session_state.file_key=key
+                    st.session_state.result=None
+                except Exception as e:st.error(str(e))
+    elif mode=='Tải hình ảnh':
+        st.caption('OCR tiếng Việt và tiếng Anh chạy trên CPU. Lần đầu cần tải trọng số OCR. Ảnh chữ in rõ nét cho kết quả tốt hơn.')
+        f=st.file_uploader('Chọn ảnh chứa văn bản',type=['png','jpg','jpeg','webp'],key='image_upload')
+        if f:
             try:
-                st.session_state.source=f.getvalue().decode('utf-8-sig') if f.name.lower().endswith('.txt') else '\n'.join(p.text for p in Document(io.BytesIO(f.getvalue())).paragraphs);st.session_state.file_key=key
-            except Exception as e:st.error(str(e))
+                if f.size>10*1024*1024:raise ValueError('Ảnh tối đa 10 MB.')
+                with Image.open(io.BytesIO(f.getvalue())) as im:
+                    if im.width*im.height>25_000_000:raise ValueError('Ảnh vượt 25 megapixel.')
+                    image=ImageOps.exif_transpose(im).convert('RGB')
+                preview=image.copy();preview.thumbnail((900,900))
+                st.image(preview,caption='Ảnh gốc',use_container_width=True)
+                if st.button('Trích xuất văn bản từ ảnh',key='ocr_button'):
+                    with st.spinner('Đang nhận dạng chữ bằng OCR...'):
+                        extracted=extract_image(image)
+                    if extracted:
+                        st.session_state.source=extracted
+                        st.session_state.file_key=None
+                        st.session_state.result=None
+                        st.success('Đã trích xuất văn bản. Bạn có thể chỉnh sửa bên dưới trước khi kiểm tra chính tả.')
+                    else:st.warning('Không nhận dạng được chữ. Hãy thử ảnh rõ nét hơn.')
+            except ImportError:st.error('Thiếu thư viện OCR. Hãy cài easyocr trong môi trường .venv.')
+            except Exception as e:st.error(f'Không thể đọc ảnh hoặc nhận dạng chữ: {e}')
     source=st.text_area('Văn bản gốc',key='source',height=180)
     if st.button('Kiểm tra và sửa chính tả',type='primary'):
         if not source.strip():st.warning('Hãy nhập văn bản.')
         elif len(source)>10000:st.warning('Tối đa 10.000 ký tự mỗi lượt.')
         else:
+            st.session_state.result=None
             try:
                 with st.spinner('Đang dự đoán...'):
                     s=unicodedata.normalize('NFC',source);t,c=correct(s,get_model(name));a,b,changes=diff(s,t);r=dict(source=s,target=t,confidence=c,model=name,changes=changes);st.session_state.result=r;st.session_state.history.insert(0,r);st.session_state.history=st.session_state.history[:30]

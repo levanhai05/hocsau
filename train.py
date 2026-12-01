@@ -80,6 +80,28 @@ def train(args):
     results = Path('results/smoke' if smoke else 'results')
     root.mkdir(exist_ok=True)
     results.mkdir(exist_ok=True)
+    history_path = results / f'{args.model}_history.json'
+    history = []
+    start_epoch = 0
+    best = float('inf')
+    resume_path = None
+    if args.resume:
+        if smoke or args.model != 'byt5':
+            raise ValueError('--resume currently supports official ByT5 training only')
+        if not history_path.is_file():
+            raise FileNotFoundError(history_path)
+        history = json.loads(history_path.read_text(encoding='utf8'))
+        if not history:
+            raise ValueError('Empty training history')
+        start_epoch = int(history[-1]['epoch'])
+        best = min(float(r['val_loss']) for r in history)
+        resume_path = root / ('byt5' if float(history[-1]['val_loss']) == best else 'byt5_latest')
+        if not (resume_path / 'config.json').is_file() or not (resume_path / 'model.safetensors').is_file():
+            raise FileNotFoundError(f'Missing checkpoint: {resume_path}')
+        if start_epoch >= args.epochs:
+            print(f'Already completed {start_epoch} epochs; target={args.epochs}', flush=True)
+            return
+        print(f'Warm resume from {resume_path}; completed {start_epoch}/{args.epochs} epochs; new LoRA and optimizer', flush=True)
     use_bf16 = args.model == 'byt5' and device == 'cuda' and torch.cuda.is_bf16_supported()
     amp = lambda: torch.autocast('cuda', dtype=torch.bfloat16) if use_bf16 else nullcontext()
     print(f'Device: {device}; BF16: {use_bf16}; smoke test: {smoke}', flush=True)
@@ -97,8 +119,9 @@ def train(args):
         accum = args.accum or 1
     else:
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-        tok = AutoTokenizer.from_pretrained(BASE)
-        model = AutoModelForSeq2SeqLM.from_pretrained(BASE, torch_dtype=torch.bfloat16 if use_bf16 else torch.float32).to(device)
+        source = str(resume_path) if resume_path is not None else BASE
+        tok = AutoTokenizer.from_pretrained(source)
+        model = AutoModelForSeq2SeqLM.from_pretrained(source, torch_dtype=torch.bfloat16 if use_bf16 else torch.float32).to(device)
         names = add_lora(model, args.rank)
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
         model.config.use_cache = False
@@ -117,8 +140,6 @@ def train(args):
     params = [p for p in model.parameters() if p.requires_grad]
     print(f'Trainable parameters: {sum(p.numel() for p in params):,} / {sum(p.numel() for p in model.parameters()):,}', flush=True)
     opt = torch.optim.AdamW(params, lr=args.lr or default_lr)
-    history = []
-    best = float('inf')
     training, validation = rows('train'), rows('val')
     if smoke:
         rng = random.Random(42)
@@ -128,7 +149,7 @@ def train(args):
     val_loader = DataLoader(validation, batch_size=args.batch, collate_fn=collate)
     if not len(train_loader) or not len(val_loader):
         raise ValueError('Empty dataset')
-    for epoch in range(args.epochs):
+    for epoch in range(start_epoch, args.epochs):
         model.train()
         total = 0.0
         opt.zero_grad(set_to_none=True)
@@ -160,7 +181,12 @@ def train(args):
             save()
             best = v
             print(f'Best model saved in {root}', flush=True)
-        (results / f'{args.model}_history.json').write_text(json.dumps(history, indent=2), encoding='utf8')
+        elif args.model == 'byt5':
+            save_merged(model, tok, names, root / 'byt5_latest')
+            print(f'Latest model saved in {root / "byt5_latest"}', flush=True)
+        tmp = history_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(history, indent=2), encoding='utf8')
+        tmp.replace(history_path)
 
 
 if __name__ == '__main__':
@@ -172,6 +198,7 @@ if __name__ == '__main__':
     p.add_argument('--rank', type=int, default=8)
     p.add_argument('--accum', type=int, default=None)
     p.add_argument('--limit', type=int, default=0, help='Smoke test only; separate output directory')
+    p.add_argument('--resume', action='store_true', help='Warm start from last completed ByT5 epoch; epochs is total target, optimizer resets')
     args = p.parse_args()
     if min(args.epochs, args.batch, args.rank) < 1 or args.limit < 0 or (args.accum is not None and args.accum < 1):
         p.error('Invalid training arguments')
