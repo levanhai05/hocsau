@@ -101,7 +101,7 @@ with tab:
         for col,title,content in [(x,'Văn bản gốc',a),(y,'Văn bản đề xuất',b)]:
             with col:st.subheader(title);st.markdown(f'<div style="white-space:pre-wrap;background:white;color:#17233b;padding:18px;border-radius:12px;overflow-wrap:anywhere">{content}</div>',unsafe_allow_html=True)
         st.dataframe(pd.DataFrame(changes),use_container_width=True);st.code(r['target'],language=None);st.caption('Dùng nút sao chép trên khung kết quả. Kiểm tra lại trước khi sử dụng.')
-        st.download_button('Tải TXT',r['target'].encode(),'vietspell.txt');doc=Document();[doc.add_paragraph(p) for p in r['target'].splitlines()];buf=io.BytesIO();doc.save(buf);st.download_button('Tải DOCX',buf.getvalue(),'vietspell.docx')
+        st.download_button('Tải TXT',r['target'].encode(),'vietspell.txt');doc=Document();_=[doc.add_paragraph(p) for p in r['target'].splitlines()];buf=io.BytesIO();doc.save(buf);st.download_button('Tải DOCX',buf.getvalue(),'vietspell.docx')
 with stats:
     metrics=[]
     for m in ['transformer','byt5']:
