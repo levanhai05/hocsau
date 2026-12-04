@@ -32,8 +32,22 @@ class ByT5:
         o=self.model.generate(**x,max_new_tokens=min(768,x.input_ids.size(1)+48),num_beams=4,return_dict_in_generate=True,output_scores=True)
         ids=o.sequences[0,1:]; scores=torch.stack([s.log_softmax(-1)[0,i] for s,i in zip(o.scores,ids)]) if len(o.scores) else torch.tensor([0.])
         return self.tokenizer.decode(o.sequences[0],skip_special_tokens=True),float(scores.mean().exp())
+class BartPho:
+    def __init__(self,path,device):
+        from transformers import AutoTokenizer,AutoModelForSeq2SeqLM
+        self.tokenizer=AutoTokenizer.from_pretrained(path); self.model=AutoModelForSeq2SeqLM.from_pretrained(path).to(device).eval(); self.device=device
+    @torch.inference_mode()
+    def predict(self,text):
+        x=self.tokenizer(text,return_tensors='pt'); x.pop('token_type_ids',None); x=x.to(self.device)
+        if x.input_ids.size(1)>512: raise ValueError('Câu quá dài')
+        o=self.model.generate(**x,max_new_tokens=min(512,x.input_ids.size(1)+32),num_beams=4,return_dict_in_generate=True,output_scores=True)
+        out=self.tokenizer.decode(o.sequences[0],skip_special_tokens=False)
+        for t in ('<s>','</s>','<pad>'): out=out.replace(t,'')
+        sc=getattr(o,'sequences_scores',None)
+        return ' '.join(out.split()),(float(sc[0].exp()) if sc is not None else 1.0)
 def load(name):
     device='cuda' if torch.cuda.is_available() else 'cpu'
     if name=='transformer':
         m=Transformer().to(device);m.load_state_dict(torch.load('checkpoints/transformer.pt',map_location=device,weights_only=True));return m.eval()
+    if name=='bartpho':return BartPho('checkpoints/bartpho',device)
     return ByT5('checkpoints/byt5',device)

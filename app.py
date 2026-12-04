@@ -4,7 +4,7 @@ import streamlit as st
 import pandas as pd
 from docx import Document
 from models import load
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageFont, ImageDraw
 import numpy as np
 import hashlib
 st.set_page_config(page_title='VietSpell AI',page_icon='✍️',layout='wide')
@@ -13,7 +13,7 @@ st.title('✍️ VietSpell AI');st.caption('Phát hiện và sửa chính tả t
 @st.cache_resource
 def get_model(name):return load(name)
 with st.sidebar:
-    st.header('Cấu hình');name=st.selectbox('Mô hình',['byt5','transformer']);st.caption('Điểm tin cậy là trung bình nhân xác suất token, chưa hiệu chuẩn.');st.info('Cần checkpoint đã huấn luyện trước khi sử dụng.')
+    st.header('Cấu hình');name=st.selectbox('Mô hình',['byt5','transformer','bartpho']);st.caption('Điểm tin cậy là trung bình nhân xác suất token, chưa hiệu chuẩn.');st.info('Cần checkpoint đã huấn luyện trước khi sử dụng.')
 if 'history' not in st.session_state:st.session_state.history=[]
 if 'result' not in st.session_state:st.session_state.result=None
 if 'source' not in st.session_state:st.session_state.source=''
@@ -27,8 +27,26 @@ def get_ocr():
 def extract_image(image):
     image = ImageOps.exif_transpose(image).convert('RGB')
     image.thumbnail((2400, 2400))
-    lines = get_ocr().readtext(np.asarray(image), detail=0, paragraph=False)
+    lines = get_ocr().readtext(np.asarray(image), detail=0, paragraph=True, mag_ratio=1.5, low_text=0.3, text_threshold=0.5)
     return unicodedata.normalize('NFC', '\n'.join(lines).strip())
+
+def text_to_png(text,width=1200,size=28,pad=40):
+    font=None
+    for n in ('arial.ttf','Arial.ttf','DejaVuSans.ttf','NotoSans-Regular.ttf'):
+        try:font=ImageFont.truetype(n,size);break
+        except OSError:pass
+    if font is None:font=ImageFont.load_default()
+    lines=[]
+    for para in text.split('\n'):
+        cur=''
+        for w in para.split(' '):
+            t=(cur+' '+w).strip()
+            if cur and font.getlength(t)>width-2*pad:lines.append(cur);cur=w
+            else:cur=t
+        lines.append(cur)
+    lh=int(size*1.5);img=Image.new('RGB',(width,2*pad+lh*max(1,len(lines))),'white');d=ImageDraw.Draw(img)
+    for i,l in enumerate(lines):d.text((pad,pad+i*lh),l,font=font,fill='#17233b')
+    buf=io.BytesIO();img.save(buf,'PNG');return buf.getvalue()
 
 def correct(text,model):
     parts=re.split(r'(\n+|(?<=[.!?])\s+)',text);out=[];scores=[]
@@ -102,9 +120,10 @@ with tab:
             with col:st.subheader(title);st.markdown(f'<div style="white-space:pre-wrap;background:white;color:#17233b;padding:18px;border-radius:12px;overflow-wrap:anywhere">{content}</div>',unsafe_allow_html=True)
         st.dataframe(pd.DataFrame(changes),use_container_width=True);st.code(r['target'],language=None);st.caption('Dùng nút sao chép trên khung kết quả. Kiểm tra lại trước khi sử dụng.')
         st.download_button('Tải TXT',r['target'].encode(),'vietspell.txt');doc=Document();_=[doc.add_paragraph(p) for p in r['target'].splitlines()];buf=io.BytesIO();doc.save(buf);st.download_button('Tải DOCX',buf.getvalue(),'vietspell.docx')
+        if mode=='Tải hình ảnh':st.download_button('Lưu ảnh kết quả (PNG)',text_to_png(r['target']),'vietspell.png','image/png')
 with stats:
     metrics=[]
-    for m in ['transformer','byt5']:
+    for m in ['transformer','byt5','bartpho']:
         p=Path(f'results/{m}_metrics.json');h=Path(f'results/{m}_history.json')
         if p.exists():metrics.append({'model':m,**json.loads(p.read_text())})
         if h.exists():st.subheader(m);st.line_chart(pd.DataFrame(json.loads(h.read_text())).set_index('epoch'))

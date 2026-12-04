@@ -57,4 +57,4 @@ def evaluate(name,batch=8):
     out={'samples':len(data),'sentence_accuracy':exact/max(1,len(data)),'CER':ce/max(1,nc),'WER':we/max(1,nw),**{'correction_'+k:v for k,v in prf(tp,fp,fn).items()},**{'detection_'+k:v for k,v in prf(dt,dfp,dfn).items()}}
     Path('results').mkdir(exist_ok=True);Path(f'results/{name}_metrics.json').write_text(json.dumps(out,indent=2));Path(f'results/{name}_errors.json').write_text(json.dumps(errors,ensure_ascii=False,indent=2),encoding='utf8');print(out)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--model',choices=['transformer','byt5'],required=True);p.add_argument('--batch',type=int,default=8);args=p.parse_args();evaluate(args.model,max(1,args.batch))
+    p=argparse.ArgumentParser();p.add_argument('--model',choices=['transformer','byt5','bartpho'],required=True);p.add_argument('--batch',type=int,default=8);args=p.parse_args();evaluate(args.model,max(1,args.batch))
